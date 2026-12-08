@@ -674,6 +674,8 @@
     <string name="update_no_apk">该 Release 未附带 APK 安装包</string>
     <string name="fleet_dlg_title">远程管理中心</string>
     <string name="tools_desc_fleet">SSH 反向隧道与管理后台心跳注册（多设备统一调度）</string>
+    <string name="tools_desc_dev_opts">自动启用并直达 Android 开发者选项（USB 调试、GPU 渲染、动画缩放等）</string>
+    <string name="tools_desc_sys_settings">快速打开 Android 系统设置主界面</string>
     <string name="fleet_status_connected">已连中转</string>
     <string name="fleet_status_connecting">连接中</string>
     <string name="fleet_status_error">异常重试</string>

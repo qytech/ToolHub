@@ -651,6 +651,8 @@
     <string name="update_no_apk">이 릴리스에 APK 파일이 없습니다</string>
     <string name="fleet_dlg_title">원격 관리 센터</string>
     <string name="tools_desc_fleet">SSH 역방향 터널 및 관리 서버 하트비트 등록</string>
+    <string name="tools_desc_dev_opts">Android 개발자 옵션을 자동으로 활성화하고 바로 열기 (USB 디버깅 등)</string>
+    <string name="tools_desc_sys_settings">Android 시스템 설정 메인 화면 빠르게 열기</string>
     <string name="fleet_status_connected">연결됨</string>
     <string name="fleet_status_connecting">연결 중</string>
     <string name="fleet_status_error">재시도 중</string>

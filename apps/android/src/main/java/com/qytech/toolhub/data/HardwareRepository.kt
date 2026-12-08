@@ -159,13 +159,32 @@ object HardwareRepository {
     private var cachedThermalZonesMeta: List<CachedThermalZoneMeta>? = null
 
     @Volatile
+    private var lastThermalEmptyProbeMs: Long = 0L
+
+    @Volatile
     private var cachedCpuPoliciesMeta: List<CachedCpuPolicyMeta>? = null
+
+    private val KNOWN_GPU_DEVFREQ_NODES = listOf(
+        "fde60000.gpu", // RK356x
+        "fb000000.gpu", // RK3588
+        "27800000.gpu", // RK3576
+        "ff9a0000.gpu", // RK3399
+        "ffa30000.gpu", // RK3288
+        "ff300000.gpu", // RK3328
+    )
 
     private val BOARD_SYSFS_GROUPS = listOf(
         "ct7302" to "/sys/class/ct7302/ct7302",
         "knob_led" to "/sys/class/knob_led/knob",
         "tube_led" to "/sys/class/leds/tube",
         "backlight" to "/sys/class/backlight/backlight",
+    )
+
+    private val BOARD_SYSFS_FALLBACK_ATTRS = mapOf(
+        "backlight" to listOf("brightness", "actual_brightness", "max_brightness", "bl_power"),
+        "knob_led" to listOf("brightness", "max_brightness", "mode", "enable", "state"),
+        "tube_led" to listOf("brightness", "max_brightness", "mode", "enable", "state"),
+        "ct7302" to listOf("mode", "enable", "status", "rate", "input", "output", "mute", "volume"),
     )
 
     private val IGNORED_NODE_NAMES = setOf(
@@ -184,7 +203,12 @@ object HardwareRepository {
 
     fun readAlsaCards(asoundRoot: File = File("/proc/asound")): List<AlsaCardInfo> {
         val cardsFile = File(asoundRoot, "cards")
-        if (!cardsFile.exists() || !cardsFile.canRead()) return emptyList()
+        if (!cardsFile.exists() || !cardsFile.canRead()) {
+            if (asoundRoot.path == "/proc/asound") {
+                return readAudioFlingerFallback()
+            }
+            return emptyList()
+        }
 
         val rawLines = runCatching { cardsFile.readLines() }.getOrDefault(emptyList())
         val cards = mutableListOf<AlsaCardInfo>()
@@ -210,6 +234,115 @@ object HardwareRepository {
             }
         }
         return cards.sortedBy { it.index }
+    }
+
+    private fun readAudioFlingerFallback(): List<AlsaCardInfo> = runCatching {
+        val proc = ProcessBuilder("dumpsys", "media.audio_flinger")
+            .redirectErrorStream(true)
+            .start()
+        val raw = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        proc.waitFor()
+        parseAudioFlingerOutputThreads(raw)
+    }.getOrDefault(emptyList())
+
+    internal fun parseAudioFlingerOutputThreads(raw: String): List<AlsaCardInfo> {
+        if (raw.isBlank()) return emptyList()
+        val threadNameRegex = Regex("""name\s+([^,\s]+)""")
+        val parenRegex = Regex("""\(([^)]+)\)""")
+
+        val streams = mutableListOf<AlsaPcmStreamInfo>()
+        var currentThread: String? = null
+        var standby: String? = null
+        var sampleRate: String? = null
+        var halFormat: String? = null
+        var channelCount: String? = null
+        var frameCount: String? = null
+        var bufferSize: String? = null
+        var outputDevices: String? = null
+
+        fun flushThread() {
+            val threadName = currentThread ?: return
+            val isActive = standby.equals("no", ignoreCase = true)
+            val statusText = if (isActive) "RUNNING" else "STANDBY"
+            val devLabel = outputDevices?.takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Empty device types", ignoreCase = true) &&
+                    it != "0"
+            }
+            val streamName = if (devLabel != null) "$threadName ($devLabel)" else threadName
+            streams += AlsaPcmStreamInfo(
+                pcmId = threadName,
+                streamName = streamName,
+                isActive = isActive,
+                statusText = statusText,
+                format = halFormat,
+                rate = sampleRate,
+                channels = channelCount,
+                periodSize = frameCount,
+                bufferSize = bufferSize,
+            )
+            currentThread = null
+            standby = null
+            sampleRate = null
+            halFormat = null
+            channelCount = null
+            frameCount = null
+            bufferSize = null
+            outputDevices = null
+        }
+
+        for (rawLine in raw.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("Output thread ")) {
+                flushThread()
+                currentThread = threadNameRegex.find(trimmed)?.groupValues?.get(1) ?: "AudioOut"
+                continue
+            }
+            if (currentThread == null) continue
+            if (rawLine.isNotEmpty() && !rawLine[0].isWhitespace()) {
+                flushThread()
+                continue
+            }
+            when {
+                trimmed.startsWith("Standby:") -> {
+                    standby = trimmed.substringAfter(":").trim()
+                }
+                trimmed.startsWith("Sample rate:") -> {
+                    sampleRate = trimmed.substringAfter(":").trim()
+                }
+                trimmed.startsWith("HAL format:") -> {
+                    val v = trimmed.substringAfter(":").trim()
+                    val inner = parenRegex.find(v)?.groupValues?.get(1)
+                    halFormat = inner?.removePrefix("AUDIO_FORMAT_")?.trim() ?: v
+                }
+                trimmed.startsWith("Channel count:") -> {
+                    channelCount = trimmed.substringAfter(":").trim()
+                }
+                trimmed.startsWith("HAL frame count:") -> {
+                    frameCount = trimmed.substringAfter(":").trim()
+                }
+                trimmed.startsWith("HAL buffer size:") -> {
+                    bufferSize = trimmed.substringAfter(":").trim()
+                }
+                trimmed.startsWith("Output devices:") -> {
+                    val v = trimmed.substringAfter(":").trim()
+                    val inner = parenRegex.find(v)?.groupValues?.get(1)
+                    outputDevices = inner?.removePrefix("AUDIO_DEVICE_OUT_")?.trim() ?: v
+                }
+            }
+        }
+        flushThread()
+
+        if (streams.isEmpty()) return emptyList()
+        return listOf(
+            AlsaCardInfo(
+                index = 0,
+                id = "AudioFlinger",
+                name = "AudioFlinger Output",
+                description = "dumpsys media.audio_flinger",
+                streams = streams,
+            )
+        )
     }
 
     private fun readCardPcmStreams(cardDir: File): List<AlsaPcmStreamInfo> {
@@ -333,12 +466,16 @@ object HardwareRepository {
         for ((groupName, dirPath) in BOARD_SYSFS_GROUPS) {
             val dir = File(dirPath)
             if (!dir.isDirectory) continue
-            val files = dir.listFiles()?.sortedBy { it.name } ?: continue
+            val listed = dir.listFiles()?.sortedBy { it.name }
+            val isFallback = listed == null
+            val files = listed ?: BOARD_SYSFS_FALLBACK_ATTRS[groupName].orEmpty().map { File(dir, it) }
             for (file in files) {
-                if (file.isDirectory || file.name in IGNORED_NODE_NAMES) continue
+                if (!file.exists() || file.isDirectory || file.name in IGNORED_NODE_NAMES) continue
                 val canonical = runCatching { file.canonicalFile }.getOrDefault(file)
                 if (!seenPaths.add(canonical.path)) continue
-                result += readSysfsNode(canonical, groupName, isCustom = false)
+                val node = readSysfsNode(canonical, groupName, isCustom = false)
+                if (isFallback && !node.isWritable && node.readError != null) continue
+                result += node
             }
         }
 
@@ -409,23 +546,73 @@ object HardwareRepository {
         }
     }
 
+    internal fun discoverThermalZoneDirs(thermalRoot: File = File("/sys/class/thermal")): List<File> {
+        val listed = thermalRoot.listFiles { file ->
+            file.isDirectory && file.name.startsWith("thermal_zone")
+        }?.toList().orEmpty()
+        if (listed.isNotEmpty()) {
+            return listed.sortedBy { it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE }
+        }
+
+        val isDefaultRoot = thermalRoot.path == "/sys/class/thermal"
+        if (isDefaultRoot) {
+            val virtualThermalRoot = File("/sys/devices/virtual/thermal")
+            val virtualListed = virtualThermalRoot.listFiles { file ->
+                file.isDirectory && file.name.startsWith("thermal_zone")
+            }?.toList().orEmpty()
+            if (virtualListed.isNotEmpty()) {
+                return virtualListed.sortedBy {
+                    it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE
+                }
+            }
+        }
+
+        // 兜底：当 SELinux 禁止枚举 sysfs 目录时，按索引直探 thermal_zone0..15
+        val probeBases = if (isDefaultRoot) {
+            listOf(File("/sys/devices/virtual/thermal"), thermalRoot)
+        } else {
+            listOf(thermalRoot)
+        }
+        val discovered = LinkedHashMap<String, File>()
+        for (index in 0..15) {
+            val name = "thermal_zone$index"
+            for (base in probeBases) {
+                val dir = File(base, name)
+                if (File(dir, "temp").exists() || File(dir, "type").exists()) {
+                    discovered.putIfAbsent(name, dir)
+                    break
+                }
+            }
+        }
+        return discovered.values.sortedBy {
+            it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE
+        }
+    }
+
     fun readThermalZonesFast(thermalRoot: File = File("/sys/class/thermal")): List<ThermalZoneInfo> {
         val isDefaultRoot = thermalRoot.path == "/sys/class/thermal"
         if (!isDefaultRoot) return readThermalZones(thermalRoot)
 
         var metas = cachedThermalZonesMeta
         if (metas == null) {
-            val dirs = thermalRoot.listFiles { file ->
-                file.isDirectory && file.name.startsWith("thermal_zone")
-            }?.sortedBy { it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE }
-                ?: return emptyList()
-            metas = dirs.mapNotNull { dir ->
+            val now = System.currentTimeMillis()
+            if (lastThermalEmptyProbeMs > 0L && (now - lastThermalEmptyProbeMs) < 30_000L) {
+                return emptyList()
+            }
+            val dirs = discoverThermalZoneDirs(thermalRoot)
+            val probed = dirs.mapNotNull { dir ->
                 val type = TelemetryRepository.readSmallFileText(File(dir, "type"))
                     ?.takeIf { it.isNotEmpty() }
                     ?: return@mapNotNull null
                 CachedThermalZoneMeta(dir = dir, name = dir.name, type = type)
             }
-            cachedThermalZonesMeta = metas
+            if (probed.isNotEmpty()) {
+                cachedThermalZonesMeta = probed
+                lastThermalEmptyProbeMs = 0L
+            } else {
+                lastThermalEmptyProbeMs = now
+            }
+            metas = probed
         }
 
         return metas.mapNotNull { meta ->
@@ -447,10 +634,7 @@ object HardwareRepository {
     }
 
     fun readThermalZones(thermalRoot: File = File("/sys/class/thermal")): List<ThermalZoneInfo> {
-        val dirs = thermalRoot.listFiles { file ->
-            file.isDirectory && file.name.startsWith("thermal_zone")
-        }?.sortedBy { it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE }
-            ?: return emptyList()
+        val dirs = discoverThermalZoneDirs(thermalRoot)
 
         return dirs.mapNotNull { dir ->
             val type =
@@ -509,7 +693,11 @@ object HardwareRepository {
                         ?.ifEmpty { "-" } ?: "-",
                     availableGovernors = availGovs,
                     availableFrequenciesKHz = availFreqs,
-                    isWritable = runCatching { govFile.canWrite() }.getOrDefault(false),
+                    isWritable = runCatching {
+                        govFile.canWrite() ||
+                            File(dir, "scaling_max_freq").canWrite() ||
+                            File(dir, "scaling_min_freq").canWrite()
+                    }.getOrDefault(false),
                 )
             }
             cachedCpuPoliciesMeta = metas
@@ -552,7 +740,11 @@ object HardwareRepository {
             TelemetryRepository.readSmallFileText(File(dir, "scaling_available_frequencies"))
                 ?.split(whitespaceRegex)?.mapNotNull { it.toLongOrNull() }?.sorted() ?: emptyList()
         }.getOrDefault(emptyList())
-        val isWritable = runCatching { govFile.canWrite() }.getOrDefault(false)
+        val isWritable = runCatching {
+            govFile.canWrite() ||
+                File(dir, "scaling_max_freq").canWrite() ||
+                File(dir, "scaling_min_freq").canWrite()
+        }.getOrDefault(false)
 
         return CpuPolicyInfo(
             policyName = dir.name,
@@ -610,21 +802,57 @@ object HardwareRepository {
         val minFile = File(dir, "scaling_min_freq")
         val maxFile = File(dir, "scaling_max_freq")
 
-        if (targetMin > curMax) {
-            writeRawFile(maxFile, targetMax.toString())
-            writeRawFile(minFile, targetMin.toString())
+        val results = if (targetMin > curMax) {
+            listOf(
+                runCatching { writeRawFile(maxFile, targetMax.toString()) },
+                runCatching { writeRawFile(minFile, targetMin.toString()) },
+            )
         } else {
-            writeRawFile(minFile, targetMin.toString())
-            writeRawFile(maxFile, targetMax.toString())
+            listOf(
+                runCatching { writeRawFile(minFile, targetMin.toString()) },
+                runCatching { writeRawFile(maxFile, targetMax.toString()) },
+            )
+        }
+        if (results.none { it.isSuccess }) {
+            throw results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                ?: IllegalStateException("Failed to write CPU frequency bounds")
         }
         cachedCpuPoliciesMeta = null
         readSingleCpuPolicy(dir)
     }
 
-    fun readGpuDevfreqNodes(devfreqRoot: File = File("/sys/class/devfreq")): List<GpuDevfreqInfo> {
-        val dirs = devfreqRoot.listFiles { file ->
+    internal fun discoverGpuDevfreqDirs(devfreqRoot: File = File("/sys/class/devfreq")): List<File> {
+        val listed = devfreqRoot.listFiles { file ->
             file.isDirectory && file.name.contains("gpu", ignoreCase = true)
-        }?.sortedBy { it.name } ?: return emptyList()
+        }?.sortedBy { it.name }.orEmpty()
+        if (listed.isNotEmpty()) {
+            return listed
+        }
+
+        // 兜底：当 SELinux 禁止枚举 /sys/class/devfreq 时，直接探测常见 GPU devfreq 节点
+        val isDefaultRoot = devfreqRoot.path == "/sys/class/devfreq"
+        val discovered = LinkedHashMap<String, File>()
+        for (name in KNOWN_GPU_DEVFREQ_NODES) {
+            val candidates = if (isDefaultRoot) {
+                listOf(
+                    File(devfreqRoot, name),
+                    File("/sys/devices/platform/$name/devfreq/$name"),
+                )
+            } else {
+                listOf(File(devfreqRoot, name))
+            }
+            for (dir in candidates) {
+                if (File(dir, "cur_freq").exists() || File(dir, "load").exists()) {
+                    discovered.putIfAbsent(name, dir)
+                    break
+                }
+            }
+        }
+        return discovered.values.sortedBy { it.name }
+    }
+
+    fun readGpuDevfreqNodes(devfreqRoot: File = File("/sys/class/devfreq")): List<GpuDevfreqInfo> {
+        val dirs = discoverGpuDevfreqDirs(devfreqRoot)
 
         return dirs.map { dir ->
             readSingleGpuDevfreq(dir)
@@ -641,7 +869,11 @@ object HardwareRepository {
             File(dir, "available_frequencies").readText().trim().split(Regex("\\s+"))
                 .mapNotNull { it.toLongOrNull() }.sorted()
         }.getOrDefault(emptyList())
-        val isWritable = runCatching { govFile.canWrite() }.getOrDefault(false)
+        val isWritable = runCatching {
+            govFile.canWrite() ||
+                File(dir, "max_freq").canWrite() ||
+                File(dir, "min_freq").canWrite()
+        }.getOrDefault(false)
 
         return GpuDevfreqInfo(
             nodeName = dir.name,

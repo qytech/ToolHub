@@ -305,4 +305,40 @@ class OtgAndSerializationUnitTest {
         val written = HardwareRepository.writeSysfsNode(writableFile, "255", "backlight", false).getOrThrow()
         assertEquals("255", written.value)
     }
+
+    @Test
+    fun shouldVerifyUdcRebind_checksActiveOtgNodeOnFullBoot() {
+        assertFalse(
+            OtgRepository.shouldVerifyUdcRebind(
+                trigger = "LOCKED_BOOT_COMPLETED",
+                hasActiveOtgNode = true,
+                anyNodeChangedToOtg = true,
+                usesGadgetHal = true,
+            ),
+        )
+        assertTrue(
+            OtgRepository.shouldVerifyUdcRebind(
+                trigger = "BOOT_COMPLETED",
+                hasActiveOtgNode = true,
+                anyNodeChangedToOtg = false,
+                usesGadgetHal = false,
+            ),
+        )
+        assertTrue(
+            OtgRepository.shouldVerifyUdcRebind(
+                trigger = "BOOT_COMPLETED",
+                hasActiveOtgNode = false,
+                anyNodeChangedToOtg = false,
+                usesGadgetHal = true,
+            ),
+        )
+        assertFalse(
+            OtgRepository.shouldVerifyUdcRebind(
+                trigger = "BOOT_COMPLETED",
+                hasActiveOtgNode = false,
+                anyNodeChangedToOtg = false,
+                usesGadgetHal = false,
+            ),
+        )
+    }
 }

@@ -522,18 +522,12 @@ object RemoteFleetRepository {
 
     private fun resolveDeviceMac(ctx: Context): String {
         val candidates = listOf("eth0", "wlan0", "eth1")
-        for (name in candidates) {
-            val mac = runCatching {
-                val f = File("/sys/class/net/$name/address")
-                if (f.exists()) f.readText().trim().uppercase() else null
-            }.getOrNull()
-            if (!mac.isNullOrBlank() && mac != "02:00:00:00:00:00" && mac != "00:00:00:00:00:00") {
-                return mac
-            }
-        }
+        // 优先使用 NetworkInterface 获取硬件地址，避免直接读 /sys/class/net 触发 SELinux sysfs_net 拒绝
         runCatching {
             val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            for (ni in ifaces) {
+            val byName = ifaces.associateBy { it.name }
+            val ordered = candidates.mapNotNull { byName[it] } + ifaces.filter { it.name !in candidates }
+            for (ni in ordered) {
                 if (ni.isLoopback) continue
                 val hw = ni.hardwareAddress ?: continue
                 if (hw.size == 6) {
@@ -542,6 +536,15 @@ object RemoteFleetRepository {
                         return formatted
                     }
                 }
+            }
+        }
+        for (name in candidates) {
+            val mac = runCatching {
+                val f = File("/sys/class/net/$name/address")
+                if (f.exists()) f.readText().trim().uppercase() else null
+            }.getOrNull()
+            if (!mac.isNullOrBlank() && mac != "02:00:00:00:00:00" && mac != "00:00:00:00:00:00") {
+                return mac
             }
         }
         return Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)

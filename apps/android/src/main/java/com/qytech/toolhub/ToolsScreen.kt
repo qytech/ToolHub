@@ -26,10 +26,12 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeveloperMode
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -61,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.qytech.toolhub.data.AppUpdateRepository
 import com.qytech.toolhub.data.AppUpdateStatus
 import com.qytech.toolhub.data.AudioToneGenerator
+import com.qytech.toolhub.data.DevControlsRepository
 import com.qytech.toolhub.data.HardwareRepository
 import com.qytech.toolhub.data.RemoteFleetRepository
 import com.qytech.toolhub.data.StressTestRepository
@@ -277,6 +280,38 @@ fun ToolsScreen(
                         tint = MaterialTheme.colorScheme.tertiary,
                         badge = { RemoteFleetBadge() },
                         onClick = { showFleetDialog = true },
+                        modifier = mod,
+                    )
+                },
+                { mod ->
+                    ToolLaunchCard(
+                        title = stringResource(R.string.home_btn_dev_opts),
+                        description = stringResource(R.string.tools_desc_dev_opts),
+                        icon = Icons.Default.DeveloperMode,
+                        tint = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            DevControlsRepository.openDeveloperOptions(context).onFailure {
+                                onShowMessage(
+                                    context.getString(R.string.home_open_settings_err_fmt, it.message ?: "")
+                                )
+                            }
+                        },
+                        modifier = mod,
+                    )
+                },
+                { mod ->
+                    ToolLaunchCard(
+                        title = stringResource(R.string.home_btn_sys_settings),
+                        description = stringResource(R.string.tools_desc_sys_settings),
+                        icon = Icons.Default.Settings,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        onClick = {
+                            DevControlsRepository.openSystemSettings(context).onFailure {
+                                onShowMessage(
+                                    context.getString(R.string.home_open_settings_err_fmt, it.message ?: "")
+                                )
+                            }
+                        },
                         modifier = mod,
                     )
                 },

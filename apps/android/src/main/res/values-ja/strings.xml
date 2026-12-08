@@ -651,6 +651,8 @@
     <string name="update_no_apk">このリリースに APK が見つかりません</string>
     <string name="fleet_dlg_title">リモート管理センター</string>
     <string name="tools_desc_fleet">SSH リバーストンネルと管理サーバーへのハートビート登録</string>
+    <string name="tools_desc_dev_opts">Android 開発者向けオプションを自動で有効化して開く（USB デバッグ等）</string>
+    <string name="tools_desc_sys_settings">Android システム設定のトップ画面をすばやく開く</string>
     <string name="fleet_status_connected">オンライン</string>
     <string name="fleet_status_connecting">接続中</string>
     <string name="fleet_status_error">再試行中</string>

@@ -71,6 +71,18 @@ object OtgRepository {
     private const val OTG_MODE_FILENAME = "otg_mode"
     private const val MAX_SYSFS_DEPTH = 5
 
+    internal val KNOWN_OTG_RELATIVE_PATHS = listOf(
+        "devices/platform/fe8a0000.usb2-phy/otg_mode",
+        "devices/platform/fe8b0000.usb2-phy/otg_mode",
+        "devices/platform/2b000000.syscon/2b000000.syscon:usb2-phy@0/otg_mode",
+        "devices/platform/2b000000.syscon/2b000000.syscon:usb2-phy@2000/otg_mode",
+        "devices/platform/2602e000.syscon/2602e000.syscon:usb2-phy@0/otg_mode",
+        "devices/platform/fd5d0000.syscon/fd5d0000.syscon:usb2-phy@0/otg_mode",
+        "devices/platform/fd5d4000.syscon/fd5d4000.syscon:usb2-phy@4000/otg_mode",
+        "devices/platform/ff770000.syscon/ff770000.syscon:usb2-phy@e450/otg_mode",
+        "devices/platform/ff450000.syscon/ff450000.syscon:usb2-phy@100/otg_mode",
+    )
+
     private val IGNORED_SYSFS_DIRS = setOf(
         "power",
         "subsystem",
@@ -147,6 +159,14 @@ object OtgRepository {
         File(sysRoot, "devices").listFiles()?.forEach { child ->
             if (child.isDirectory && child.name.startsWith("soc") && !isSymlink(child)) {
                 bfsFindOtgNodes(child, discovered)
+            }
+        }
+
+        // 策略 4: 已知平台 otg_mode 相对路径直探（user 固件 SELinux 禁止 system_app 枚举 sysfs 目录时的兜底）
+        for (relPath in KNOWN_OTG_RELATIVE_PATHS) {
+            val candidate = File(sysRoot, relPath)
+            if (candidate.exists()) {
+                addCanonical(discovered, candidate)
             }
         }
 
@@ -263,6 +283,7 @@ object OtgRepository {
         val nodeSummaries = mutableListOf<String>()
         val errors = mutableListOf<String>()
         var anyNodeChangedToOtg = false
+        var hasActiveOtgNode = false
 
         if (shouldApplyOtg) {
             val nodes = discoverOtgNodes()
@@ -282,6 +303,7 @@ object OtgRepository {
             } else {
                 writableNodes.forEach { node ->
                     if (node.currentMode == OtgMode.OTG) {
+                        hasActiveOtgNode = true
                         nodeSummaries += AppLanguageManager.getString(
                             context,
                             R.string.otg_boot_log_already_otg_fmt,
@@ -300,6 +322,7 @@ object OtgRepository {
                             val after = updated.rawValue ?: "-"
                             if (updated.currentMode == OtgMode.OTG) {
                                 anyNodeChangedToOtg = true
+                                hasActiveOtgNode = true
                                 nodeSummaries += "${node.nodeName}: $before -> otg"
                             } else {
                                 val msg = "${node.nodeName}: $before -> $after"
@@ -354,10 +377,15 @@ object OtgRepository {
                     },
                 )
             } else {
-                val isFullBootOrManual = trigger != "LOCKED_BOOT_COMPLETED"
                 val usesGadgetHal = SystemPropertiesHelper.get("sys.usb.configfs") == "2"
-                if (isFullBootOrManual && (anyNodeChangedToOtg || usesGadgetHal)) {
-                    // 等待 UsbDeviceManager.finishBoot 完成，若 UDC 仍未就绪则切换 1->0->1 触发重绑
+                if (shouldVerifyUdcRebind(
+                        trigger = trigger,
+                        hasActiveOtgNode = hasActiveOtgNode,
+                        anyNodeChangedToOtg = anyNodeChangedToOtg,
+                        usesGadgetHal = usesGadgetHal,
+                    )
+                ) {
+                    // 等待 UsbDeviceManager.finishBoot 与 OTG PHY 切换稳定，若 UDC 仍未就绪则切换 1->0->1 触发重绑
                     val configured = waitForUdcConfigured(timeoutMs = 2800L)
                     if (configured) {
                         "${
@@ -400,6 +428,16 @@ object OtgRepository {
         )
         prefs.appendBootRecord(record)
         return record
+    }
+
+    internal fun shouldVerifyUdcRebind(
+        trigger: String,
+        hasActiveOtgNode: Boolean,
+        anyNodeChangedToOtg: Boolean,
+        usesGadgetHal: Boolean,
+    ): Boolean {
+        if (trigger == "LOCKED_BOOT_COMPLETED") return false
+        return anyNodeChangedToOtg || usesGadgetHal || hasActiveOtgNode
     }
 
     private fun cycleAdbEnabled(context: Context) {

@@ -652,6 +652,8 @@
     <string name="update_no_apk">No APK asset found in this release</string>
     <string name="fleet_dlg_title">Remote Fleet &amp; Tunnel</string>
     <string name="tools_desc_fleet">SSH reverse tunnel &amp; Fleet dashboard heartbeat registration</string>
+    <string name="tools_desc_dev_opts">Auto-enable &amp; open Android Developer Options (USB debugging, animation scale, etc.)</string>
+    <string name="tools_desc_sys_settings">Quickly open the Android System Settings home screen</string>
     <string name="fleet_status_connected">Online</string>
     <string name="fleet_status_connecting">Connecting</string>
     <string name="fleet_status_error">Error</string>

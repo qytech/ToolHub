@@ -3,8 +3,6 @@ package com.qytech.toolhub
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
-import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.qytech.toolhub.data.AppLanguage
 import com.qytech.toolhub.data.AppLanguageManager
+import com.qytech.toolhub.data.DevControlsRepository
 import com.qytech.toolhub.data.HardwareRepository
 import com.qytech.toolhub.data.OtgMode
 import com.qytech.toolhub.data.StressTestRepository
@@ -233,6 +232,18 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.action_reboot), color = semantic.danger)
+                    }
+                    IconButton(onClick = { openDeveloperSettings(context, onShowMessage) }) {
+                        Icon(
+                            Icons.Default.DeveloperMode,
+                            contentDescription = stringResource(R.string.home_btn_dev_opts),
+                        )
+                    }
+                    IconButton(onClick = { openSystemSettings(context, onShowMessage) }) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = stringResource(R.string.home_btn_sys_settings),
+                        )
                     }
                     Box {
                         val currentLang = remember { AppLanguageManager.getSavedLanguage(context) }
@@ -1128,22 +1139,13 @@ internal fun SettingSwitchRow(
 }
 
 private fun openSystemSettings(context: Context, onShowMessage: (String) -> Unit) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-    }.onFailure {
+    DevControlsRepository.openSystemSettings(context).onFailure {
         onShowMessage(context.getString(R.string.home_open_settings_err_fmt, it.message ?: ""))
     }
 }
 
 private fun openDeveloperSettings(context: Context, onShowMessage: (String) -> Unit) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-    }.onFailure {
-        openSystemSettings(context, onShowMessage)
+    DevControlsRepository.openDeveloperOptions(context).onFailure {
+        onShowMessage(context.getString(R.string.home_open_settings_err_fmt, it.message ?: ""))
     }
 }

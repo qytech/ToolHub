@@ -158,6 +158,24 @@ object TelemetryRepository {
     @Volatile
     private var cachedStorageTimestampMs: Long = 0L
 
+    @Volatile
+    private var procLoadAvgBlocked: Boolean = false
+
+    @Volatile
+    private var cachedDumpsysLoadAvg: String = "-"
+
+    @Volatile
+    private var lastDumpsysLoadAvgMs: Long = 0L
+
+    @Volatile
+    private var procDiskStatsBlocked: Boolean = false
+
+    @Volatile
+    private var gpuLoadReadBlocked: Boolean = false
+
+    @Volatile
+    private var gpuCurFreqReadBlocked: Boolean = false
+
     internal fun readSmallFileText(file: File): String? {
         if (!file.exists()) return null
         return runCatching {
@@ -208,6 +226,48 @@ object TelemetryRepository {
             .coerceIn(0f, 100f)
     }
 
+    internal fun parseDumpsysCpuInfoLoad(raw: String): String? {
+        for (line in raw.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("Load:")) {
+                return trimmed.removePrefix("Load:").trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    private fun readLoadAvgFromDumpsys(): String {
+        val now = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        if (lastDumpsysLoadAvgMs > 0L && (now - lastDumpsysLoadAvgMs) < 5_000L) {
+            return cachedDumpsysLoadAvg
+        }
+        lastDumpsysLoadAvgMs = now
+        val parsed = runCatching {
+            val proc = ProcessBuilder("dumpsys", "cpuinfo")
+                .redirectErrorStream(true)
+                .start()
+            try {
+                proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (trimmed.startsWith("Load:")) {
+                            return@runCatching trimmed.removePrefix("Load:").trim()
+                                .takeIf { it.isNotEmpty() }
+                        }
+                    }
+                    null
+                }
+            } finally {
+                runCatching { proc.destroy() }
+            }
+        }.getOrNull()
+        if (!parsed.isNullOrBlank()) {
+            cachedDumpsysLoadAvg = parsed
+        }
+        return cachedDumpsysLoadAvg
+    }
+
     fun readCpuSample(
         prevTicks: CpuTickSnapshot?,
         currTicks: CpuTickSnapshot?,
@@ -215,10 +275,17 @@ object TelemetryRepository {
         val policies = HardwareRepository.readCpuPoliciesFast()
         val freqText = policies.joinToString(" · ") { "${it.policyName}:${it.currentFreqText}" }
             .ifEmpty { "-" }
-        val loadAvg = runCatching {
-            val raw = readSmallFileText(File("/proc/loadavg")) ?: ""
-            if (raw.isEmpty()) "-" else raw.split(whitespaceRegex).take(3).joinToString(" / ")
-        }.getOrDefault("-")
+        val loadAvg = if (!procLoadAvgBlocked) {
+            val raw = runCatching { readSmallFileText(File("/proc/loadavg")) }.getOrNull()
+            if (raw != null) {
+                if (raw.isEmpty()) "-" else raw.split(whitespaceRegex).take(3).joinToString(" / ")
+            } else {
+                procLoadAvgBlocked = true
+                readLoadAvgFromDumpsys()
+            }
+        } else {
+            readLoadAvgFromDumpsys()
+        }
 
         val statPct = computeCpuPercent(prevTicks, currTicks)
         if (statPct != null) {
@@ -250,10 +317,7 @@ object TelemetryRepository {
         if (isDefaultRoot && gpuDevfreqProbed) {
             return cachedGpuDevfreqDir
         }
-        val dirs = devfreqRoot.listFiles { file ->
-            file.isDirectory && file.name.contains("gpu", ignoreCase = true)
-        }?.sortedBy { it.name } ?: emptyList()
-        val found = dirs.firstOrNull()
+        val found = HardwareRepository.discoverGpuDevfreqDirs(devfreqRoot).firstOrNull()
         if (isDefaultRoot) {
             cachedGpuDevfreqDir = found
             gpuDevfreqProbed = true
@@ -271,8 +335,21 @@ object TelemetryRepository {
             nodeName = "none",
         )
 
-        val loadRaw = readSmallFileText(File(gpuDir, "load"))
-        val curHz = readSmallFileText(File(gpuDir, "cur_freq"))?.toLongOrNull()
+        val isDefaultRoot = devfreqRoot.path == "/sys/class/devfreq"
+        val loadRaw = if (isDefaultRoot && gpuLoadReadBlocked) {
+            null
+        } else {
+            readSmallFileText(File(gpuDir, "load")).also {
+                if (it == null && isDefaultRoot) gpuLoadReadBlocked = true
+            }
+        }
+        val curHz = if (isDefaultRoot && gpuCurFreqReadBlocked) {
+            null
+        } else {
+            readSmallFileText(File(gpuDir, "cur_freq")).also {
+                if (it == null && isDefaultRoot) gpuCurFreqReadBlocked = true
+            }?.toLongOrNull()
+        }
         val maxHz = readSmallFileText(File(gpuDir, "max_freq"))?.toLongOrNull()
         val governor = readSmallFileText(File(gpuDir, "governor"))?.ifEmpty { "-" } ?: "-"
 
@@ -444,6 +521,10 @@ object TelemetryRepository {
 
     fun readDiskCountersSnapshot(diskstatsFile: File = File("/proc/diskstats")): DiskCountersSnapshot {
         val nowNs = SystemClock.elapsedRealtimeNanos()
+        val isDefault = diskstatsFile.path == "/proc/diskstats"
+        if (isDefault && procDiskStatsBlocked) {
+            return DiskCountersSnapshot(0L, 0L, 0L, 0L, nowNs)
+        }
         var readSectors = 0L
         var writeSectors = 0L
         var readOps = 0L
@@ -466,6 +547,8 @@ object TelemetryRepository {
                         }
                     }
                 }
+            } else if (isDefault) {
+                procDiskStatsBlocked = true
             }
         }
 

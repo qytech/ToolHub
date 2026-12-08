@@ -1,7 +1,9 @@
 package com.qytech.toolhub.data
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.PowerManager
@@ -74,6 +76,46 @@ object DevControlsRepository {
         val pm = context.getSystemService(PowerManager::class.java)
             ?: throw IllegalStateException("无法获取 PowerManager")
         pm.reboot(null)
+    }
+
+    fun openSystemSettings(context: Context): Result<Unit> = runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    fun openDeveloperOptions(context: Context): Result<Unit> = runCatching {
+        runCatching {
+            Settings.Global.putInt(
+                context.contentResolver,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                1,
+            )
+        }
+        val candidates = listOf(
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            Intent().setComponent(
+                ComponentName(
+                    "com.android.settings",
+                    "com.android.settings.Settings\$DevelopmentSettingsDashboardActivity",
+                )
+            ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.android.settings",
+                    "com.android.settings.DevelopmentSettings",
+                )
+            ),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        var lastError: Throwable? = null
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launched = runCatching { context.startActivity(intent) }
+            if (launched.isSuccess) return@runCatching
+            lastError = launched.exceptionOrNull()
+        }
+        throw lastError ?: IllegalStateException("Unable to open developer options")
     }
 
     fun runHealthChecks(
