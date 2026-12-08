@@ -11,8 +11,8 @@
 
 - `apps/android/`: 原生 Android 调试客户端（Gradle `:app` 模块，Jetpack Compose + Material 3 + ViewModel + `object *Repository`，通过根目录 `settings.gradle.kts` 映射）。
 - `apps/web/`: Vite + React 19 + Tailwind v4 + shadcn/ui 车队运维工作台。
-- `apps/server/`: Rust Axum (`toolhub-fleet`) 服务端，提供 WebSocket 反向隧道、多账号 RBAC、历史遥测与审计日志持久化，由根目录 `Cargo.toml` Workspace 管理。
-- **系统级特性**: `apps/android/src/main/AndroidManifest.xml` 声明了 `android:sharedUserId="android.uid.system"` 及特权权限，用于直接读写 sysfs 节点、系统属性（`SystemPropertiesHelper`）、执行原生压测二进制、获取 `Bugreport` 与控制开发者选项。
+- `apps/server/`: Rust Axum (`toolhub-fleet`) 服务端，提供 WebSocket 反向隧道（含分片流式响应）、多账号 RBAC、历史遥测/审计日志持久化与裁剪、SSH 中继托管及 Webhook 告警，由根目录 `Cargo.toml` Workspace 管理。
+- **系统级特性**: `apps/android/src/main/AndroidManifest.xml` 声明了 `android:sharedUserId="android.uid.system"` 及特权权限，用于直接读写 sysfs 节点、系统属性（`SystemPropertiesHelper`）、执行原生压测二进制、获取 `Bugreport` 与控制开发者选项；同时在 `user` 固件 SELinux 收紧环境下通过直探已知路径与 `dumpsys` / `logcat` 提供降级兜底。
 
 ## 常用命令
 
@@ -44,13 +44,13 @@ cargo check -p toolhub-fleet
   - 页面：`HomeScreen.kt`、`OtgModeScreen.kt`、`PerfScreen.kt`、`ThermalScreen.kt`、`AudioScreen.kt`、`ToolsScreen.kt`、`DeviceInfoScreen.kt`
   - 状态管理：`OtgModeViewModel.kt`、`HardwareViewModel.kt`、`MonitorViewModel.kt`、`DeviceInfoViewModel.kt`
 - **数据层与系统交互 (`data/`)**:
-  - `OtgRepository.kt`: sysfs `otg_mode` 节点扫描、模式读写、USB 外设枚举及开机默认策略恢复。
+  - `OtgRepository.kt`: sysfs `otg_mode` 节点扫描（含 `KNOWN_OTG_RELATIVE_PATHS` 直探兜底）、模式读写、USB 外设枚举、开机默认策略恢复与 UDC 重绑校验（`shouldVerifyUdcRebind`）。
   - `StressTestRepository.kt` & `ReportStorageManager.kt`: 调用 `libstressapptest.so` 与 Kotlin 压测任务，管理老化测试状态与报告持久化。
-  - `TelemetryRepository.kt`、`HardwareRepository.kt`、`DeviceInfoRepository.kt`、`DevControlsRepository.kt`、`AudioToneGenerator.kt`: 性能遥测、温度/CPU/GPU 调频锁频、ALSA 音频节点、信号发生器、设备信息与开发者选项控制。
-  - `NetworkDiagnosticsRepository.kt`、`CrashDiagnosticsRepository.kt`、`BugreportManagerHelper.kt`、`SystemPropertiesHelper.kt`: 网络、崩溃日志与系统诊断、系统属性读写。
+  - `TelemetryRepository.kt`、`HardwareRepository.kt`、`DeviceInfoRepository.kt`、`DevControlsRepository.kt`、`AudioToneGenerator.kt`: 性能遥测（含 `/proc/loadavg` -> `dumpsys cpuinfo` 回退与阻塞态缓存）、温度/CPU/GPU 调频锁频（含温区与 GPU devfreq 直探兜底、部分可写频点支持）、ALSA 音频节点（含 `dumpsys media.audio_flinger` 回退）、信号发生器、设备信息以及开发者选项/系统设置直达。
+  - `NetworkDiagnosticsRepository.kt`、`CrashDiagnosticsRepository.kt`、`BugreportManagerHelper.kt`、`SystemPropertiesHelper.kt`: 网络、崩溃日志（Tombstone + `logcat -b crash` 回退、DropBox + `dumpsys dropbox --print` 回退、`/data/anr`）与系统诊断、系统属性读写。
   - `WebReportServer.kt`、`WebApiModels.kt`、`WebConsoleHtml.kt`: 基于 `ServerSocket` 的内置 HTTP 服务与序列化模型，配合 `apps/android/src/main/assets/web_console.html` 提供本地 Web 控制台及 `/api/*` 端点。
-  - `RemoteFleetRepository.kt` & `WsReverseTunnelClient.kt`: 读取构建期注入的 `BuildConfig.DEFAULT_FLEET_URL` / `DEFAULT_DEVICE_TOKEN`，维护 WebSocket 反向隧道（`/api/tunnel/ws`）、设备心跳与局域网 UDP 发现。
-  - `ToolHubPreferences.kt`: 本地偏好设置持久化。
+  - `RemoteFleetRepository.kt` & `WsReverseTunnelClient.kt`: 读取构建期注入的 `BuildConfig.DEFAULT_FLEET_URL` / `DEFAULT_DEVICE_TOKEN`，优先通过 `NetworkInterface` 解析设备 MAC，维护 WebSocket 反向隧道（`/api/tunnel/ws`）、ECDSA SSH 远程 ADB 隧道、设备心跳与局域网 UDP 发现。
+  - `AppUpdateRepository.kt` & `ToolHubPreferences.kt`: GitHub / Gitee 双源应用自更新检查安装与本地偏好设置持久化。
 - **开机自启与后台保活 (`boot/` / `service/`)**:
   - `BootCompletedReceiver.kt`: `directBootAware="true"`，监听 `LOCKED_BOOT_COMPLETED`、`BOOT_COMPLETED` 与 `QUICKBOOT_POWERON`，应用默认 OTG 策略并在系统启动后拉起 `WebReportServer` 与 `FleetKeepAliveService`。
   - `StressKeepAliveService.kt`: 压测与 Bugreport 收集期间的 ForegroundService + `PARTIAL_WAKE_LOCK` 保活服务。
@@ -66,23 +66,24 @@ cargo check -p toolhub-fleet
 - `components/AdminAuditView.tsx`: 多账号 RBAC 管理（`admin` / `operator` / `viewer`）与操作审计日志。
 
 ### 3. Rust 服务端 (`apps/server/src`)
-- `main.rs`: Axum 路由、WS 反向隧道与分片响应组装、`/proxy/{mac}` 转发、设备别名/分组持久化。
+- `main.rs`: Axum 路由、WS 反向隧道与分片响应组装、`/proxy/{mac}` 转发、设备别名/分组持久化与 Webhook 告警调度。
 - `auth.rs`: 多账号密码哈希与 HMAC-SHA256 持久化 Token 签发/校验。
-- `storage.rs`: 历史遥测（`fleet_history/*.jsonl`）、审计日志（`fleet_audit.jsonl`）与 SSH Ed25519 公钥托管。
+- `storage.rs`: 历史遥测（`fleet_history/*.jsonl`）与审计日志（`fleet_audit.jsonl`）持久化/留存裁剪，以及 SSH 公钥托管。
 
 ## 开发约定与注意事项
 
 1. **依赖管理**: Android 依赖统一维护在 `gradle/libs.versions.toml` 并在 `apps/android/build.gradle.kts` 引用；Web 依赖维护在 `apps/web/package.json`；Rust 依赖维护在 `apps/server/Cargo.toml`。
 2. **代码风格与语言规范**:
    - Android 遵循 `gradle.properties` 中的 `kotlin.code.style=official`，Java 编译目标为 `JavaVersion.VERSION_11`，图标优先使用 `Icons.AutoMirrored.Filled.*`。
-   - Android 与 Web 均支持简体中文、繁體中文（TW/HK）、English、日本語与 한국어。
+   - Android 与 Web 均支持简体中文、繁體中文（TW/HK）、English、日本語与 한국어；新增文案时需同步补齐全部 6 份 `strings.xml`（`values`、`values-en`、`values-ja`、`values-ko`、`values-zh-rHK`、`values-zh-rTW`）。
 3. **签名、密钥与构建期注入**:
    - Android 签名通过根目录 `keystore.properties`（已 gitignore）或 `TOOLHUB_KEYSTORE_*` 环境变量读取；远程服务器地址与 Token 可通过 `TOOLHUB_FLEET_URL` / `TOOLHUB_DEVICE_TOKEN`（或 `keystore.properties` 中的 `fleetUrl` / `fleetToken`）注入，严禁将私钥、口令、服务器公网 IP 或 Token 提交到公开仓库。
    - `jniLibs.useLegacyPackaging = true` 与 `abiFilters += listOf("arm64-v8a", "armeabi-v7a")` 用于保证 `libstressapptest.so` 可被正确解压并执行，请勿破坏此配置。
-4. **版本发布规范**:
-   - 每次上传发布到 GitHub 时，必须在 `apps/android/build.gradle.kts` 中将 `versionCode` 与 `versionName` 补丁号同步 `+1`（例如 `10007` / `0.0.7` -> `10008` / `0.0.8`），并创建与推送对应的 annotated tag（`v<versionName>`）触发 GitHub Actions 自动发布 Release。
+4. **版本发布与文档同步规范**:
+   - 每次上传发布到 GitHub 时，必须在 `apps/android/build.gradle.kts` 中将 `versionCode` 与 `versionName` 补丁号同步 `+1`（例如 `10008` / `0.0.8` -> `10009` / `0.0.9`），更新 `CHANGELOG.md`，并创建与推送对应的 annotated tag（`v<versionName>`）触发 `.github/workflows/android-ci.yml` 自动发布 Release。
+   - **Tag 与 Release 更新说明统一取自 `CHANGELOG.md`**：创建 annotated tag 时，tag message 应直接使用 `CHANGELOG.md` 中对应版本的更新内容；CI 也会自动从 `CHANGELOG.md` 提取该版本内容作为 GitHub / Gitee Release 说明（未命中时回退至 tag message + commit log）。
    - **打 tag 与执行 `git push` 发布前，必须先经过用户明确确认，禁止未经确认直接打 tag 或推送。**
 5. **序列化与接口兼容**:
    - `WebApiModels.kt` 使用 `kotlinx.serialization`。修改接口字段时注意与 `apps/android/src/main/assets/web_console.html` 及 `apps/web/src/types.ts` 保持兼容。
 6. **单元测试**:
-   - 纯 Kotlin/逻辑测试放在 `apps/android/src/test/java/com/qytech/toolhub/`，避免在 JVM 单元测试中直接依赖未 mock 的 Android Framework 类。
+   - 纯 Kotlin/逻辑测试放在 `apps/android/src/test/java/com/qytech/toolhub/`（如 `OtgAndSerializationUnitTest.kt`、`UserBuildFallbackUnitTest.kt`、`AppUpdateUnitTest.kt`），避免在 JVM 单元测试中直接依赖未 mock 的 Android Framework 类。

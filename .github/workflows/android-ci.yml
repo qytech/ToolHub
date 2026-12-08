@@ -65,20 +65,40 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
-          TAG_MSG=$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/d')
+          CHANGELOG_BODY=$(TAG="$TAG" python3 - <<'PY'
+          import os, re, pathlib
+          tag = os.environ["TAG"]
+          ver = tag[1:] if tag.startswith("v") else tag
+          path = pathlib.Path("CHANGELOG.md")
+          if path.is_file():
+              text = path.read_text(encoding="utf-8")
+              pattern = rf"^##\s+\[?v?{re.escape(ver)}\]?.*$"
+              m = re.search(pattern, text, re.MULTILINE)
+              if m:
+                  rest = text[m.end():]
+                  nxt = re.search(r"^##\s+", rest, re.MULTILINE)
+                  body = (rest[:nxt.start()] if nxt else rest).strip()
+                  print(body)
+          PY
+          )
           {
             echo "## ToolHub ${TAG}"
             echo ""
-            if [ -n "${TAG_MSG}" ]; then
-              echo "### 发布说明"
-              echo "${TAG_MSG}"
-              echo ""
-            fi
-            echo "### 更新内容"
-            if [ -n "${PREV_TAG}" ]; then
-              git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (%h)"
+            if [ -n "${CHANGELOG_BODY}" ]; then
+              echo "${CHANGELOG_BODY}"
             else
-              git log -n 20 --no-merges --pretty=format:"- %s (%h)"
+              TAG_MSG=$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/d')
+              if [ -n "${TAG_MSG}" ]; then
+                echo "### 发布说明"
+                echo "${TAG_MSG}"
+                echo ""
+              fi
+              echo "### 更新内容"
+              if [ -n "${PREV_TAG}" ]; then
+                git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (%h)"
+              else
+                git log -n 20 --no-merges --pretty=format:"- %s (%h)"
+              fi
             fi
             echo ""
             echo ""
